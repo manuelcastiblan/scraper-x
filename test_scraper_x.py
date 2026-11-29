@@ -36,6 +36,7 @@ from scraper_x import (
     profile_has_x_session,
     save_records_atomic,
     snowflake_to_iso,
+    text_is_account_name,
     timestamp_matches,
 )
 
@@ -282,6 +283,22 @@ class ScraperUtilitiesTest(unittest.TestCase):
         self.assertEqual(keep_longest_text(registro(corto), registro(largo)).text, largo)
         # Sin registro previo se conserva lo leído.
         self.assertEqual(keep_longest_text(None, registro(corto)).text, corto)
+
+    def test_account_name_saved_as_text_is_not_protected(self):
+        def registro(texto: str) -> TweetRecord:
+            return TweetRecord(
+                username="RevistaSemana", real_name="Revista Semana", date="2026-06-14T10:00:00.000Z",
+                text=texto, matched_terms="", favorites_raw="", favorites=None,
+                tweet_id="1", url="https://x.com/RevistaSemana/status/1",
+                scraped_at="2026-11-28T00:00:00Z", source_query="q",
+            )
+
+        dañado = registro("Revista Semana")
+        self.assertTrue(text_is_account_name(dañado))
+        self.assertFalse(text_is_account_name(registro("Sí.")))
+        self.assertFalse(text_is_account_name(registro("")))
+        # Un texto real más corto que el nombre debe reemplazar al nombre guardado.
+        self.assertEqual(keep_longest_text(dañado, registro("Sí.")).text, "Sí.")
 
 
 class FirefoxProfileDiscoveryTest(unittest.TestCase):
