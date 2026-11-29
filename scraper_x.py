@@ -76,13 +76,19 @@ if (!parent) return 'post';
 return hasOwnLink(parent) ? 'quote' : 'repost';
 """
 
+# El texto de la publicación. X marca con dir="auto" también el nombre visible
+# de la cuenta, que va dentro del enlace al perfil: por eso se descarta todo lo
+# que esté dentro de un enlace. Tomar "el primer div[dir=auto]" guardaba el
+# nombre de la cuenta en la columna de texto.
 TEXT_ELEMENTS_JS = """
 const article = arguments[0];
 const own = selector => [...article.querySelectorAll(selector)]
     .filter(element => element.closest('article') === article);
 const legacy = own('div[data-testid="tweetText"]');
 if (legacy.length || article.querySelector('[data-testid]')) return legacy;
-return own('div[dir="auto"]');
+const candidates = own('div[dir="auto"]').filter(element => !element.closest('a'));
+const withLanguage = candidates.filter(element => element.hasAttribute('lang'));
+return withLanguage.length ? withLanguage : candidates;
 """
 
 READ_TEXT_JS = """
@@ -250,9 +256,23 @@ def keep_longest_text(previous: "TweetRecord | None", current: TweetRecord) -> T
     texto ya recuperado.
     """
 
-    if previous is not None and len(previous.text) > len(current.text):
+    if previous is None or text_is_account_name(previous):
+        return current
+    if len(previous.text) > len(current.text):
         current.text = previous.text
     return current
+
+
+def text_is_account_name(record: TweetRecord) -> bool:
+    """Indica si el "texto" guardado es en realidad el nombre de la cuenta.
+
+    Pasó cuando X movió el nombre visible a un elemento que el scraper tomaba
+    por el texto. Un registro así no debe protegerse al repasar el lote: su
+    texto es más largo que el de muchas publicaciones cortas y las taparía.
+    """
+
+    text = record.text.strip()
+    return bool(text) and text == record.real_name.strip()
 
 
 def find_matching_terms(text: str, terms: Iterable[str]) -> list[str]:
@@ -937,6 +957,8 @@ def scrape(
                     stats["filtered"] += 1
                     continue
 
+                if text_is_account_name(record):
+                    stats["text_is_name"] += 1
                 previo = records.get(tweet_id)
                 record = keep_longest_text(previo, record)
                 records[tweet_id] = record
@@ -993,6 +1015,15 @@ def scrape(
         logging.info("Fin: se alcanzó MAX_SCROLLS=%d.", max_scrolls)
         stats["stopped_max_scrolls"] += 1
 
+    read_now = stats["new"] + stats["updated"]
+    if stats["text_is_name"] >= 3 and stats["text_is_name"] * 2 > read_now:
+        logging.warning(
+            "En %d de %d publicaciones el texto leído es el nombre de la cuenta. "
+            "Casi seguro X cambió su página: revisa TEXT_ELEMENTS_JS en scraper_x.py "
+            "antes de usar este lote.",
+            stats["text_is_name"],
+            read_now,
+        )
     stats["seen_page_ids"] = len(seen_page_ids)
     stats["errors"] = sum(failures.values())
     if failures:
