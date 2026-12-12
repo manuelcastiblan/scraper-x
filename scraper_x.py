@@ -38,6 +38,21 @@ DEFAULT_OUTPUT = SCRIPT_DIR / "busqueda_simple.csv"
 # Segundos que se espera a que X cargue una página. Con conexiones lentas, o la
 # primera vez que Firefox arranca con un perfil, 25 s no alcanzaban.
 DEFAULT_TIMEOUT = 90.0
+# Segundos de espera entre una búsqueda y la siguiente, elegidos al azar dentro
+# del rango. Sin esta pausa los programas encadenaban búsquedas a ritmo de
+# máquina, X bloqueaba a las doce y, con uso sostenido, restringía la cuenta.
+DEFAULT_SEARCH_PAUSE_MIN = 60.0
+DEFAULT_SEARCH_PAUSE_MAX = 120.0
+# Segundos de espera después de una búsqueda fallida. Los bloqueos de X duran
+# entre 9 y 15 minutos; veinte dejan margen antes de volver a intentar.
+DEFAULT_RETRY_BACKOFF = 1200.0
+DEFAULT_RETRIES = 4
+# Segundos de espera entre una bajada de página y la siguiente, al azar dentro
+# del rango, y tiempo máximo que se aguarda a que aparezcan publicaciones
+# nuevas después de bajar. Una persona no baja cada segundo y medio.
+DEFAULT_SCROLL_PAUSE_MIN = 10.0
+DEFAULT_SCROLL_PAUSE_MAX = 20.0
+NEW_POSTS_WAIT = 30.0
 LOCAL_GECKODRIVER_NAMES = ("geckodriver", "geckodriver.exe")
 
 # X sirve desde 2026 una interfaz sin los data-testid que tenía antes; los
@@ -761,6 +776,59 @@ def wait_for_initial_state(driver: Any, timeout: float) -> str:
         ) from exc
 
 
+def add_search_pause_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--search-pause-min",
+        type=nonnegative_float,
+        default=DEFAULT_SEARCH_PAUSE_MIN,
+        help="Segundos mínimos de espera entre una búsqueda y la siguiente "
+        "(por omisión, %(default)g).",
+    )
+    parser.add_argument(
+        "--search-pause-max",
+        type=nonnegative_float,
+        default=DEFAULT_SEARCH_PAUSE_MAX,
+        help="Segundos máximos de esa espera (por omisión, %(default)g). La pausa "
+        "se elige al azar entre el mínimo y el máximo; con ambos en 0 no se espera.",
+    )
+    parser.add_argument(
+        "--scroll-pause-min",
+        type=nonnegative_float,
+        default=DEFAULT_SCROLL_PAUSE_MIN,
+        help="Segundos mínimos de espera entre una bajada de página y la siguiente "
+        "(por omisión, %(default)g).",
+    )
+    parser.add_argument(
+        "--scroll-pause-max",
+        type=nonnegative_float,
+        default=DEFAULT_SCROLL_PAUSE_MAX,
+        help="Segundos máximos de esa espera (por omisión, %(default)g).",
+    )
+
+
+def check_search_pause(
+    min_seconds: float,
+    max_seconds: float,
+    scroll_min: float = 0.0,
+    scroll_max: float = 0.0,
+) -> None:
+    if min_seconds > max_seconds:
+        raise ValueError("--search-pause-min no puede ser mayor que --search-pause-max.")
+    if scroll_min > scroll_max:
+        raise ValueError("--scroll-pause-min no puede ser mayor que --scroll-pause-max.")
+
+
+def wait_between_searches(min_seconds: float, max_seconds: float) -> float:
+    """Espera un tiempo al azar antes de lanzar otra búsqueda; devuelve los segundos."""
+
+    if max_seconds <= 0:
+        return 0.0
+    seconds = random.uniform(min_seconds, max_seconds)
+    logging.info("Pausa de %.0f s antes de la siguiente búsqueda.", seconds)
+    time.sleep(seconds)
+    return seconds
+
+
 def scroll_and_wait_for_new_ids(
     driver: Any,
     known_ids: set[str],
@@ -786,7 +854,7 @@ def scroll_and_wait_for_new_ids(
 
     time.sleep(random.uniform(min_pause, max_pause))
     try:
-        WebDriverWait(driver, min(timeout, 5)).until(
+        WebDriverWait(driver, min(timeout, NEW_POSTS_WAIT)).until(
             lambda current_driver: bool(visible_status_ids(current_driver) - known_ids)
         )
         return True
@@ -1068,8 +1136,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=DEFAULT_TIMEOUT,
         help="Segundos de espera por página (por omisión, %(default)g).",
     )
-    parser.add_argument("--min-pause", type=nonnegative_float, default=1.5)
-    parser.add_argument("--max-pause", type=nonnegative_float, default=3.0)
+    parser.add_argument(
+        "--min-pause",
+        type=nonnegative_float,
+        default=DEFAULT_SCROLL_PAUSE_MIN,
+        help="Segundos mínimos entre bajadas de página (por omisión, %(default)g).",
+    )
+    parser.add_argument(
+        "--max-pause",
+        type=nonnegative_float,
+        default=DEFAULT_SCROLL_PAUSE_MAX,
+        help="Segundos máximos entre bajadas de página (por omisión, %(default)g).",
+    )
     parser.add_argument("--headed", action="store_true", help="Muestra la ventana de Firefox.")
     parser.add_argument(
         "--fresh",

@@ -33,7 +33,11 @@ from pathlib import Path
 from typing import Iterable, Sequence
 
 from scraper_x import (
+    DEFAULT_RETRIES,
+    DEFAULT_RETRY_BACKOFF,
     DEFAULT_TIMEOUT,
+    add_search_pause_arguments,
+    check_search_pause,
     SCRIPT_DIR,
     TweetRecord,
     create_driver,
@@ -43,6 +47,7 @@ from scraper_x import (
     resolve_driver_path,
     save_records_atomic,
     scrape,
+    wait_between_searches,
 )
 
 
@@ -167,8 +172,20 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         default=DEFAULT_TIMEOUT,
         help="Segundos de espera por página (por omisión, %(default)g).",
     )
-    parser.add_argument("--retries", type=int, default=4)
-    parser.add_argument("--retry-backoff", type=float, default=45.0)
+    parser.add_argument(
+        "--retries",
+        type=int,
+        default=DEFAULT_RETRIES,
+        help="Intentos por periodo (por omisión, %(default)d). Agotados, se sigue con el siguiente.",
+    )
+    parser.add_argument(
+        "--retry-backoff",
+        type=float,
+        default=DEFAULT_RETRY_BACKOFF,
+        help="Segundos de espera después de un periodo que falló, antes de reintentarlo "
+        "o de seguir con el siguiente (por omisión, %(default)g: veinte minutos).",
+    )
+    add_search_pause_arguments(parser)
     parser.add_argument("--headed", action="store_true")
     parser.add_argument("--force", action="store_true", help="Repite también los días ya completados.")
     args = parser.parse_args(argv)
@@ -192,6 +209,12 @@ def main() -> int:
         raise ValueError("Los límites de scroll deben ser mayores que cero.")
     if args.retry_backoff < 0:
         raise ValueError("--retry-backoff no puede ser negativo.")
+    check_search_pause(
+        args.search_pause_min,
+        args.search_pause_max,
+        args.scroll_pause_min,
+        args.scroll_pause_max,
+    )
 
     terms = tuple(args.term)
     expression = args.query or search_expression(terms)
@@ -232,6 +255,7 @@ def main() -> int:
     current_records: dict[str, TweetRecord] = {}
     current_part: Path | None = None
     failures = 0
+    searches_started = 0
 
     try:
         driver = create_driver(profile, driver_path, not args.headed, args.timeout)
@@ -280,6 +304,11 @@ def main() -> int:
             day_completed = False
             for attempt in range(1, args.retries + 1):
                 try:
+                    # La primera búsqueda sale de inmediato; las demás esperan.
+                    # Tras un fallo ya se esperó --retry-backoff.
+                    if searches_started and attempt == 1:
+                        wait_between_searches(args.search_pause_min, args.search_pause_max)
+                    searches_started += 1
                     stats = scrape(
                         driver=driver,
                         query=query,
@@ -289,8 +318,8 @@ def main() -> int:
                         no_new_limit=args.no_new_limit,
                         checkpoint_every=5,
                         timeout=args.timeout,
-                        min_pause=1.2,
-                        max_pause=2.2,
+                        min_pause=args.scroll_pause_min,
+                        max_pause=args.scroll_pause_max,
                         output=current_part,
                     )
                     save_records_atomic(current_records.values(), current_part)
@@ -357,10 +386,12 @@ def main() -> int:
                         driver.quit()
                     except Exception:
                         pass
-                    if attempt < args.retries:
+                    # Se espera también tras el último intento: la descarga sigue con
+                    # el periodo siguiente y no debe buscar justo después de un fallo.
+                    if args.retry_backoff:
                         logging.warning(
-                            "Enfriamiento de %.0f segundos antes de reintentar.",
-                            args.retry_backoff,
+                            "Enfriamiento de %.0f minutos antes de continuar.",
+                            args.retry_backoff / 60,
                         )
                         time.sleep(args.retry_backoff)
                     driver = create_driver(profile, driver_path, not args.headed, args.timeout)
