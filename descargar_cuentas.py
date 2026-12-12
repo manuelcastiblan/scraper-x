@@ -25,7 +25,11 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from scraper_x import (
+    DEFAULT_RETRIES,
+    DEFAULT_RETRY_BACKOFF,
     DEFAULT_TIMEOUT,
+    add_search_pause_arguments,
+    check_search_pause,
     CSV_FIELDS,
     SCRIPT_DIR,
     TweetRecord,
@@ -36,6 +40,7 @@ from scraper_x import (
     resolve_driver_path,
     save_records_atomic,
     scrape,
+    wait_between_searches,
 )
 
 
@@ -470,10 +475,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--retries",
         type=int,
-        default=1,
-        help="Intentos por lote. El valor predeterminado 1 desactiva reintentos automáticos.",
+        default=DEFAULT_RETRIES,
+        help="Intentos por lote (por omisión, %(default)d). Entre uno y otro se espera "
+        "--retry-backoff. Agotados, la descarga se detiene salvo con --continue-on-error.",
     )
-    parser.add_argument("--retry-backoff", type=float, default=0.0)
+    parser.add_argument(
+        "--retry-backoff",
+        type=float,
+        default=DEFAULT_RETRY_BACKOFF,
+        help="Segundos de espera después de un lote que falló, antes de reintentarlo "
+        "o de seguir con el siguiente (por omisión, %(default)g: veinte minutos).",
+    )
+    add_search_pause_arguments(parser)
     parser.add_argument("--headed", action="store_true")
     parser.add_argument("--force", action="store_true")
     parser.add_argument(
@@ -508,6 +521,12 @@ def main(argv: list[str] | None = None) -> int:
         raise ValueError("Los límites y el número de intentos deben ser mayores que cero.")
     if args.timeout <= 0 or args.retry_backoff < 0:
         raise ValueError("--timeout debe ser positivo y --retry-backoff no puede ser negativo.")
+    check_search_pause(
+        args.search_pause_min,
+        args.search_pause_max,
+        args.scroll_pause_min,
+        args.scroll_pause_max,
+    )
 
     output = args.output.expanduser().resolve()
     parts_directory = (
@@ -545,6 +564,7 @@ def main(argv: list[str] | None = None) -> int:
     driver: Any | None = None
     completed_batches = 0
     failures = 0
+    searches_started = 0
     combined_rows = merge_parts(all_accounts, parts_directory, output)
     progress_path = output.with_name(f"{output.stem}_progreso.json")
     write_progress(
@@ -575,6 +595,11 @@ def main(argv: list[str] | None = None) -> int:
             batch_finished = False
             for attempt in range(1, args.retries + 1):
                 try:
+                    # La primera búsqueda sale de inmediato; las demás esperan.
+                    # Tras un fallo ya se esperó --retry-backoff.
+                    if searches_started and attempt == 1:
+                        wait_between_searches(args.search_pause_min, args.search_pause_max)
+                    searches_started += 1
                     if driver is None:
                         driver = create_driver(profile, driver_path, not args.headed, args.timeout)
                     stats = scrape(
@@ -586,8 +611,8 @@ def main(argv: list[str] | None = None) -> int:
                         no_new_limit=args.no_new_limit,
                         checkpoint_every=5,
                         timeout=args.timeout,
-                        min_pause=1.2,
-                        max_pause=2.2,
+                        min_pause=args.scroll_pause_min,
+                        max_pause=args.scroll_pause_max,
                         output=paths["csv"],
                     )
                     save_records_atomic(records.values(), paths["csv"])
@@ -661,7 +686,13 @@ def main(argv: list[str] | None = None) -> int:
                     except Exception:
                         pass
                     driver = None
-                    if attempt < args.retries and args.retry_backoff:
+                    # Se espera también tras el último intento si la descarga va a
+                    # seguir con otro lote: nunca se busca justo después de un fallo.
+                    if args.retry_backoff and (attempt < args.retries or args.continue_on_error):
+                        logging.warning(
+                            "Enfriamiento de %.0f minutos antes de continuar.",
+                            args.retry_backoff / 60,
+                        )
                         time.sleep(args.retry_backoff)
 
             if not batch_finished:

@@ -37,6 +37,7 @@ from scraper_x import (
     save_records_atomic,
     snowflake_to_iso,
     text_is_account_name,
+    wait_between_searches,
     timestamp_matches,
 )
 
@@ -59,6 +60,36 @@ class ScraperUtilitiesTest(unittest.TestCase):
         self.assertEqual(search_expression(("#Solo",)), "#Solo")
         with self.assertRaises(ValueError):
             search_expression(())
+
+    def test_wait_between_searches_sleeps_within_range(self):
+        with patch("scraper_x.time.sleep") as dormir, patch("scraper_x.logging.info"):
+            for _ in range(50):
+                segundos = wait_between_searches(60, 120)
+                self.assertTrue(60 <= segundos <= 120)
+            self.assertEqual(dormir.call_count, 50)
+            self.assertEqual(dormir.call_args.args[0], segundos)
+
+            # Con el máximo en cero no se espera.
+            dormir.reset_mock()
+            self.assertEqual(wait_between_searches(0, 0), 0.0)
+            dormir.assert_not_called()
+
+    def test_search_pause_defaults_and_overrides(self):
+        base = ["--term", "x", "--start", "2026-03-01", "--end", "2026-03-04"]
+
+        por_omision = parse_search_args(base)
+        self.assertEqual((por_omision.search_pause_min, por_omision.search_pause_max), (60.0, 120.0))
+        # Tras un fallo: veinte minutos, y hasta cuatro intentos por periodo.
+        self.assertEqual(por_omision.retry_backoff, 1200.0)
+        self.assertEqual(por_omision.retries, 4)
+        # Entre bajadas de página: de diez a veinte segundos.
+        self.assertEqual((por_omision.scroll_pause_min, por_omision.scroll_pause_max), (10.0, 20.0))
+
+        ajustado = parse_search_args([*base, "--search-pause-min", "180", "--search-pause-max", "300"])
+        self.assertEqual((ajustado.search_pause_min, ajustado.search_pause_max), (180.0, 300.0))
+
+        with patch("sys.stderr"), self.assertRaises(SystemExit):
+            parse_search_args([*base, "--search-pause-min", "-5"])
 
     def test_query_alone_does_not_require_terms(self):
         base = ["--start", "2026-03-01", "--end", "2026-03-04"]

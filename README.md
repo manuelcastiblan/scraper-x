@@ -272,16 +272,18 @@ python descargar_cuentas.py \
   --roster mi_censo.json \
   --output mi_corpus.csv \
   --window-months 3 \
-  --retries 12 --retry-backoff 600
+  --retries 4 --retry-backoff 1200
 ```
 
 | Opción | Para qué |
 |---|---|
 | `--window-months 3` | Meses por lote. Trimestres rinden mejor que meses; los lotes saturados se subdividen solos. |
-| `--retries 12 --retry-backoff 600` | Reintentos y espera en segundos cuando X bloquea. 10–15 minutos funciona; esperas cortas sólo gastan intentos. |
+| `--retries 4 --retry-backoff 1200` | Reintentos y espera en segundos cuando una búsqueda falla. Son los valores por omisión: cuatro intentos y veinte minutos. Esperas cortas sólo gastan intentos. |
 | `--account ID` / `--corporation texto` | Limitar a una persona o a un subconjunto. |
 | `--start` / `--end` | Acotar el periodo (final exclusivo). Con hora y huso: `2026-06-01T00:00:00-05:00`; la fecha sola no se acepta. |
 | `--headed` | Ver el navegador. |
+| `--search-pause-min 60 --search-pause-max 120` | Segundos de espera entre búsquedas, al azar dentro del rango. Es lo que más protege la cuenta; en descargas de varios días conviene subirlo. |
+| `--scroll-pause-min 10 --scroll-pause-max 20` | Segundos de espera entre bajadas de página dentro de una búsqueda, al azar dentro del rango. |
 | `--timeout 90` | Segundos que se espera a que X cargue cada página (90 por omisión). Si aparece `Navigation timed out`, súbelo: la conexión o el primer arranque de Firefox están tardando más. |
 | `--force --refresh` | Volver a leer lotes ya terminados **una sola vez**, para corregir datos viejos. |
 
@@ -334,9 +336,32 @@ y **no se pierde nada**; basta relanzar el mismo comando.
 
 ## 7. Qué esperar de X (planifica con esto)
 
-- X permite **unas 12 búsquedas nuevas** y luego bloquea entre **9 y 15 minutos**.
-- Ritmo observado: **10 a 30 lotes por hora**.
-- 54 cuentas por 4 años (≈1.300 lotes) tomaron **unos 3 días** de reloj.
+- X permite **unas 12 búsquedas nuevas** seguidas y luego bloquea entre **9 y
+  15 minutos**. Con uso sostenido a ese ritmo llega a **restringir la cuenta**.
+- Por eso los programas **esperan entre 60 y 120 segundos**, al azar, entre una
+  búsqueda y la siguiente. Se ajusta con `--search-pause-min` y
+  `--search-pause-max`; subirlos es lo prudente en descargas largas, y ponerlos
+  en 0 devuelve el comportamiento anterior, que no se recomienda.
+- Cuando una búsqueda **falla**, el programa espera **20 minutos** y la
+  reintenta, hasta cuatro veces por lote (`--retry-backoff`, `--retries`). En
+  la descarga por términos, agotados los intentos sigue con el periodo
+  siguiente; en la de cuentas se detiene, salvo con `--continue-on-error`, y
+  basta repetir el comando para retomar. Un lote que falla cuatro veces
+  seguidas suele ser señal de que X restringió la cuenta: conviene mirar antes
+  de insistir.
+- Dentro de una búsqueda, el programa espera **entre 10 y 20 segundos** entre
+  una bajada de página y la siguiente (`--scroll-pause-min`,
+  `--scroll-pause-max`), y aguarda **hasta 30 segundos** a que aparezcan
+  publicaciones nuevas antes de dar una bajada por vacía.
+- Con esos tiempos la descarga es **lenta a propósito**. Cada bajada trae dos o
+  tres publicaciones y cuesta unos 15 segundos: un lote de 150 publicaciones
+  ronda los **20 minutos**, y cerrar cada búsqueda toma otros dos, que es lo que
+  tardan tres bajadas seguidas sin nada nuevo. Hay que contar con **dos o tres
+  lotes por hora**.
+- 54 cuentas por 4 años (≈1.300 lotes) tomaron **unos 3 días** de reloj con los
+  tiempos antiguos, sin pausas y con bloqueos constantes. Con los actuales, un
+  corpus así toma **semanas**: conviene acotar cuentas y periodo a lo que la
+  pregunta necesita.
 - X **corta la paginación** sin avisar, a veces con 20 resultados y a veces con
   400. Por eso el scraper compara la fecha más antigua recuperada con el inicio
   del lote y reencola el tramo faltante. Sin esa verificación se pierden semanas
@@ -459,7 +484,7 @@ jupyter lab ejemplo.ipynb     # o: jupyter notebook ejemplo.ipynb
 python -m unittest test_scraper_x test_descargar_cuentas
 ```
 
-36 pruebas que no abren navegador: construcción de consultas, conversión de
+39 pruebas que no abren navegador: construcción de consultas, conversión de
 medianoche local a UTC, fecha a partir del identificador, elección del perfil
 de Firefox, deduplicación,
 detección de truncamiento, reanudación y protección del texto recuperado.
